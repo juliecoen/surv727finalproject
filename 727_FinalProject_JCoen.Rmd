@@ -22,6 +22,7 @@ library(seededlda)
 library(ggplot2)
 library(extrafont)
 library(tidytext)
+library(colorspace)
 ```
 
 # Introduction
@@ -158,9 +159,9 @@ for (i in seq_along(k_values)) {
 }
 
 plot_data <- data.frame(k = k_values, 
-                        divergence = divergence_scores, 
-                        perplexity = perplexity_scores) %>% 
-  pivot_longer(., cols = c(divergence, perplexity), 
+                        Divergence = divergence_scores, 
+                        Perplexity = perplexity_scores) %>% 
+  pivot_longer(., cols = c(Divergence, Perplexity), 
                           names_to = "Metric", values_to = "Value")
 ```
 
@@ -170,9 +171,11 @@ ggplot(plot_data, aes(x = k, y = Value, color = Metric)) +
   geom_point(size = 2.5) +
   facet_wrap(~ Metric, scales = "free_y", ncol = 1) + ### So we can see both
   scale_x_continuous(breaks = unique(plot_data$k)) + 
-  scale_color_manual(values = c("divergence" = "darkorange", 
-                                "perplexity" = "blue")) +
-  labs(x = "Number of Topics (k)", y = "Metric") +
+  scale_color_manual(values = c("Divergence" = "orange2", 
+                                "Perplexity" = "orange4")) +
+  labs(x = "Number of Topics", y = "For 1st Prompt",
+       title = "Optimal Number of Topics When Modelling Posts on OkCupid?",
+       subtitle = "Based on LDA Algorithm and User Data from Mid-2010s") +
   theme_minimal() +
   theme(legend.position = "none", 
         strip.text = element_text(face = "bold", size = 11)) 
@@ -192,9 +195,9 @@ for (i in seq_along(k_values)) {
 }
 
 plot_data <- data.frame(k = k_values, 
-                        divergence = divergence_scores, 
-                        perplexity = perplexity_scores) %>% 
-  pivot_longer(., cols = c(divergence, perplexity), 
+                        Divergence = divergence_scores, 
+                        Perplexity = perplexity_scores) %>% 
+  pivot_longer(., cols = c(Divergence, Perplexity), 
                           names_to = "Metric", values_to = "Value")
 ```
 
@@ -204,103 +207,261 @@ ggplot(plot_data, aes(x = k, y = Value, color = Metric)) +
   geom_point(size = 2.5) +
   facet_wrap(~ Metric, scales = "free_y", ncol = 1) + ### So we can see both
   scale_x_continuous(breaks = unique(plot_data$k)) + 
-  scale_color_manual(values = c("divergence" = "darkorange", 
-                                "perplexity" = "blue")) +
-  labs(x = "Number of Topics (k)", y = "Metric") +
-  theme_minimal() +
+  scale_color_manual(values = c("Divergence" = "blue1", 
+                                "Perplexity" = "blue4")) +
+  labs(x = "Number of Topics", y = "For 2nd Prompt",
+       title = "Optimal Number of Topics When Modelling Posts on OkCupid?",
+       subtitle = "Based on LDA Algorithm and User Data from Mid-2010s") + 
+  theme_minimal() +  
   theme(legend.position = "none", 
-        strip.text = element_text(face = "bold", size = 11)) 
+        strip.text = element_text(face = "bold", size = 11))  
 ```
 
+## Preliminary Diagnostics
+
+Before getting into the top words for different topics found by the model, I checked for any clearly illogical results by looking at the number of documents (here, users' responses to a prompt) assigned to each topic, to be sure the distribution was not completely disproportionate, and by confirming there were not extremely low values for theta for the "best" topic for any response (which would indicate no clear "best" topic for that response or responses).  
+
+```{r include=FALSE}
+chosen_k1 <- 5
+final_model1 <- textmodel_lda(DTM1, k = chosen_k1)
+final_model1_Female <- textmodel_lda(DTM1_Female, k = chosen_k1)
+final_model1_Male <- textmodel_lda(DTM1_Male, k = chosen_k1)
+
+gamma_matrix1 <- as.data.frame(final_model1$theta) 
+gamma_matrix1$maxtopic <- apply(gamma_matrix1, 1, max, na.rm=TRUE)
+head(gamma_matrix1, 10)
+min(gamma_matrix1$maxtopic)
+
+chosen_k2 <- 6
+final_model2 <- textmodel_lda(DTM2, k = chosen_k2)
+final_model2_Female <- textmodel_lda(DTM2_Female, k = chosen_k2)
+final_model2_Male <- textmodel_lda(DTM2_Male, k = chosen_k2)
+
+gamma_matrix2 <- as.data.frame(final_model2$theta)
+gamma_matrix2$maxtopic <- apply(gamma_matrix2, 1, max, na.rm=TRUE)
+head(gamma_matrix2, 10)
+min(gamma_matrix2$maxtopic) 
+```
+
+```{r include=FALSE}
+assignments1 <- data.frame(document = rownames(gamma_matrix1),
+                           primary_topic = topics(final_model1)) %>%
+  left_join(.,
+            data_long,
+            by=join_by(document == concat))
+table(assignments1$primary_topic)
+
+assignments2 <- data.frame(document = rownames(gamma_matrix2),
+                           primary_topic = topics(final_model2)) %>%
+  left_join(.,
+            data_long,
+            by=join_by(document == concat))
+table(assignments2$primary_topic)
+```
+
+I also inspected a number of example comments for each topic. Users' answers were generally quite long (with an average length of more than the 280 characters which are allowed for posts on Twitter and some other social media platforms). It was difficult to interpret at scale words like "looking," which may have been part of self-referential phrases like "good-looking" or may have been due to users answering prompts, even ones ostensibly about themselves, with information about what they were *seeking* in potential dates. This exercise also revealed that certain geographies were highly represented in the data. California and cities in California were mentioned quite often, but it is a densely populated state and one that may have had more "early adopters" of OkCupid, so future researchers may want to compare data from OkCupid with that from other sites before drawing wider conclusions about dating in the United States as a whole.   
+
+```{r include=FALSE}
+data_long$length <- nchar(data_long$shortA)
+data_long %>% filter(length>280) %>% nrow()
+
+print_best_comments <- function(TopicNum) {
+  gamma_matrix2 %>%
+    arrange(desc(get(TopicNum))) %>%
+    head(n=1) %>%
+    rownames_to_column() %>%
+    left_join(.,
+              data_long,
+              by=c("rowname"="concat")) %>%
+    select(rowname, shortA, length)
+}
+
+print_best_comments("topic2") ### Repeat as needed
+```
+
+# Results
+
+## Descriptive Analysis of Final Sample
+
+Of the 5,763 OkCupid users responsible for the 48,452 *sampled* responses in our final dataset, roughly 40 percent were female and roughly 60 percent were male, which is similar to the breakdown by gender in the full, original dataset. A slightly higher percentage (97 versus 93) were single in the final dataset compared to the original, but it's not clear whether this discrepancy led to statistically different results, especially given the potential for (at least, conceptual) overlap with other categories like "available."  
+
+```{r include=FALSE}
+nrow(data_long)
+length(unique(data_long$Person))
+data %>% group_by(sex) %>% summarize(n=n())
+data %>% group_by(status) %>% summarize(n=n()) 
+```
+
+## Words by Topic
+
+As shown below (with purple used for overall results, blue used for men, and pink used for women), some topics are identifiable in our dataset through LDA, but none of the results is all that clear-cut. For example, in users' responses to the first open-ended question, which asks them to give an "about me" or self-summary, we see that one topic (topic #1) features several words which have to do with reading, including read, writing, books, and geek. Another topic (topic #5) appears somewhat idealistic, with words like good, believe, open, friends, and world. However, some words such as music appear in multiple topics, and one topic (topic #3) may simply highlight the large proportion of users from California noted above.   
+
+Subsetting the results by gender does help. Looking at women's responses only, one topic (topic #5) can be seen as quite artsy, with words like music, dance, art, writing, and sing. Still, we again see at least one topic (topic #4) which tells us more about the source of the text (i.e., a dating site where users are likely to use words like "looking" or "want" and "people" or "person") than it does about the details of users' interests or identities. For both men and women, there was a topic which featured words like friends, music, good, time, and enjoy, but only for men did this topic feature the word "work," and only for women did this topic feature the word "hiking."  
+
+When I repeated my analysis for a second open-ended question, asking users what they think a lot about, there were similarly at least a few actionable topics in the data not grouped by gender (see, for example, topic #5 which seems to focus on travel). However, again it appeared to be more helpful to look in turn at women's responses only and men's responses only. The topic of travel for women had the same top three words (next, travel, and want) as for men, but words like adventure and vacation were more heavily featured for women.    
+
+```{r include=FALSE}
+GetTopWords <- function(model) {
+  
+  # Extract word probabilities
+  beta_matrix <- as.data.frame(t(model$phi))
+  beta_matrix$word <- rownames(beta_matrix)
+  
+  # Reshape and extract the top 10 words for each topic
+  
+  top_words <- beta_matrix %>%
+    pivot_longer(cols = starts_with("topic"),
+                 names_to = "topic",
+                 values_to = "beta") %>%
+    group_by(topic) %>%
+    slice_max(beta, n = 10, with_ties = FALSE) %>% 
+    ungroup()
+  
+  return(top_words)
+}
+```
+
+```{r echo=FALSE}
+# Here we visualize the top 10 words for [x] topics
+
+GetTopWords(final_model1) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Self-Summary Posts",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.03, 0.01)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Purp") 
 
 
+GetTopWords(final_model1_Female) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Self-Summary Posts, Women Only",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.03, 0.01)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Burg") 
+
+GetTopWords(final_model1_Male) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Self-Summary Posts, Men Only",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.03, 0.01)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Teal")
+
+#
+
+GetTopWords(final_model2) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Responses to 'I Think A Lot About...'",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.09, 0.03)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Purp") 
 
 
-<!-- ### Topics by Document  -->
-
-<!-- ```{r} -->
-<!-- chosen_k <- 5 -->
-<!-- final_model <- textmodel_lda(DTM, k = chosen_k) -->
-
-<!-- gamma_matrix <- as.data.frame(final_model$theta) -->
-<!-- head(gamma_matrix, 10)  -->
-<!-- ``` -->
-
-<!-- ### Comments by Topic -->
-
-<!-- ```{r} -->
-<!-- assignments <- data.frame(document = rownames(gamma_matrix), -->
-<!--                           primary_topic = topics(final_model)) %>% -->
-<!--   left_join(., -->
-<!--             data_long, -->
-<!--             by=join_by(document == concat)) -->
-<!-- table(assignments$primary_topic) -->
-
-<!-- print_best_comments <- function(TopicNum) { -->
-<!--   gamma_matrix %>%  -->
-<!--     arrange(desc(get(TopicNum))) %>%  -->
-<!--     head(n=1) %>%  -->
-<!--     rownames_to_column() %>%  -->
-<!--     left_join(.,  -->
-<!--               data_long,  -->
-<!--               by=c("rowname"="concat")) %>%  -->
-<!--     select(rowname, shortA, length) -->
-<!-- } -->
-
-<!-- print_best_comments("topic2") ### Repeat as needed  -->
-
-<!-- data_long$length <- nchar(data_long$shortA) -->
-<!-- mean(data_long$length) -->
-<!-- max(data_long$length) -->
-
-<!-- data_long %>% filter(length>280) %>% nrow() -->
-<!-- nrow(data_long) -->
-<!-- ``` -->
-
-<!-- ### Words by Topic -->
-
-<!-- ```{r} -->
-<!-- # Extract word probabilities  -->
-<!-- beta_matrix <- as.data.frame(t(final_model$phi)) -->
-<!-- beta_matrix$word <- rownames(beta_matrix) -->
-
-<!-- # Reshape and extract the top 10 words for each topic -->
-<!-- top_words <- beta_matrix %>% -->
-<!--   pivot_longer(cols = starts_with("topic"),  -->
-<!--                names_to = "topic",  -->
-<!--                values_to = "beta") %>% -->
-<!--   group_by(topic) %>% -->
-<!--   slice_max(beta, n = 10, with_ties = FALSE) %>% -->
-<!--   ungroup()   -->
-
-<!-- # Visualize the top 10 words for [?] topics  -->
-<!-- top_words %>% -->
-<!--   ggplot(aes(x = beta, y = reorder_within(word, beta, topic), fill = topic)) + -->
-<!--   geom_col(show.legend = FALSE) + -->
-<!--   scale_y_reordered() + -->
-<!--   facet_wrap(~ topic, scales = "free_y") + -->
-<!--   labs(title = "Top Words by Topic", -->
-<!--        x = "Word Probability (Beta)", -->
-<!--        y = NULL) + -->
-<!--   theme_minimal() + -->
-<!--   theme(plot.background = element_rect(fill = "#FDF1F8"), -->
-<!--         text = element_text(family="Gill Sans MT")) + -->
-<!--   scale_fill_manual(values=c("#95CAEA", -->
-<!--                              "#EE81BD", -->
-<!--                              "#B8AAED", -->
-<!--                              "#91ACF1", -->
-<!--                              "#E691AB")) -->
-
-<!-- ``` -->
+GetTopWords(final_model2_Female) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Responses to 'I Think A Lot About...'
+       \n Women Only",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.09, 0.04)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Burg") 
 
 
+GetTopWords(final_model2_Male) %>%
+  ggplot(aes(x = beta, 
+             y = reorder_within(word, beta, topic), 
+             fill = topic)) +
+  geom_col(show.legend = FALSE) +
+  scale_y_reordered() +
+  facet_wrap(~ topic, scales = "free_y") +
+  labs(title = "Words with Highest Probability (Beta) by Topic",
+       subtitle = "In OkCupid Users' Responses to 'I Think A Lot About...'
+       \n Men Only",
+       caption = "Based on LDA Algorithm and User Data from Mid-2010s",
+       x = NULL,
+       y = NULL) +
+  theme_minimal() +
+  scale_x_continuous(breaks=seq(0, 0.09, 0.03)) +
+  theme(plot.margin = margin(r = 15,
+                             t = 10,
+                             l = 15, 
+                             b = 10),
+        plot.subtitle=element_text(face="bold")) +
+  scale_fill_discrete(palette="Teal")  
+```
 
+# Discussion 
 
+These findings help answer our original questions of (1) how individuals on a common dating site answer open-ended prompts about themselves and their lives and (2) how the top topics differ by individual characteristics such as gender. Although this research could definitely be expanded to additional characteristics such as age, additional open-ended prompts (since OkCupid had nine in total), or additional dating sites for a better view, even our initial analysis suggests that patterns such as an interest in travel can be identified from messy, unstructured text data if sufficiently pre-processed and appropriately subsetted. We also see that different groups may use different words for the same topics rather than necessarily having completely different topics. Stakeholders (e.g., advertisers, site administrators, or possibly OkCupid users themselves looking to optimize their profiles) could use this information to tailor their strategies, and for researchers it could inform other studies into sexual behavior and the dating "market" in the United States. Personally, I find it particularly interesting that neither work nor money appeared to be one of the clear topics for men or women when asked what they think a lot about, but perhaps that underscores the divide between "found" and traditional data or simply that people present themselves online in distinct ways from how they do in person.            
 
+Simultaneously, one takeaway from this project is the ambiguity that can occur at the intersection of a dataset with as high a level of detail as OkCupid's user profiles and a methodology like LDA that by design does not output concrete labels for a researcher to simply take and use. In a similar vein, as noted above, computing speed for multiple iterations of the algorithm over all 60,000 rows was prohibitively slow on two typical laptops tried, so drawing formal conclusions from any calculations or visualizations here would require repeating the analysis with additional "samples" from the data.   
 
-
-<!-- STANDARDIZE DATA FOR CLUSTERS -->
-
-
-
-
+https://github.com/juliecoen/surv727finalproject
