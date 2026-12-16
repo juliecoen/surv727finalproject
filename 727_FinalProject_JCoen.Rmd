@@ -1,0 +1,306 @@
+---
+title: "Topic Modelling of OkCupid Profile Entries"
+subtitle: "for SURV727"
+author: "Julie Coen"
+date: "12/14/2026"
+output:
+  pdf_document: 
+    toc: true
+  html_document:
+    df_print: paged
+  word_document: default 
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen = 1, digits = 5) 
+
+library(tidyverse)
+library(RKaggle)
+library(quanteda)
+library(seededlda)
+library(ggplot2)
+library(extrafont)
+library(tidytext)
+```
+
+# Introduction
+
+Researchers in recent years have been increasingly able to supplement "traditional" data collected by specially designed surveys, interviews, and experiments with "found" data from external sources such as social media. However, dating sites remain an under-studied source of information about users' interpersonal behaviors as well as their preferences and identities, and the way individuals post on dating sites, with the aim of attracting dates, may differ from how they post on other social media platforms. This matters because it suggests that lists of frequent topics on dating sites could shed light on a number of trends of interest, from gender dynamics and the marriage market to the evolution of language around sexual health. 
+
+My project focuses on the question, "How do individuals on a common dating site answer open-ended prompts about themselves and their lives, and how do the most common topics differ by individual characteristics such as gender?" I perform a Latent Dirichlet Allocation (LDA) to obtain lists of the most common topics by prompt, and I repeat this analysis for several different groups (e.g., self-identified men versus women). 
+
+# Methodology
+
+## Data Source
+
+OkCupid is a dating site based in the United States which had grown to roughly 60,000 users by the mid-2010s. I selected it because of its name recognition, lack of exclusivity (compared to dating sites like FarmersOnly.com), and lack of extreme gender imbalance. More than 85% of profiles were for users who self-identified as "straight," but this was not surprising, given the number of U.S. adults who are heterosexual in the total population. In addition to answering questions about age, gender/sex, and sexual orientation, completing a profile on the site involves responding to approximately ten open-ended prompts such as "I spend a lot of time thinking about..." and "What I'm doing with my life is..." 
+
+I obtained this data, which is hosted on kaggle.com with permission granted by OkCupid, via an API. No usernames or headshots are included in the data, and not every profile has every field filled in. Unfortunately, the profiles are now several years old, and I had to run parts of my analysis with a random subset due to very slow computing speed otherwise, but my results still serve as a starting point for understanding the language that users employ to present themselves to potential dates, as well as the advantages and disadvantages of LDA for this sort of analysis. 
+
+```{r include=FALSE}
+data0 <- get_dataset("andrewmvd/okcupid-profiles") %>%
+  as.data.frame() 
+data0$Person <- paste("ind",seq_along(data0[,1]),sep="") # Label for ease
+```
+
+## Data Wrangling 
+
+```{r include=FALSE}
+# Sample 10 percent
+set.seed(123) 
+data <- data0[sample(nrow(data0), round(0.1*nrow(data0),0)), ] 
+```
+
+After drawing a random sample of 10 percent of all profiles, I used the *dplyr* package to convert the data to a "long" format so that each row was one user's answer to one open-ended question and no rows had missing information. 
+
+```{r include=FALSE}
+data_long <- data %>% 
+  select(c("Person",
+           paste0("essay",0:9))) %>% 
+          ### We can always add other columns back in later
+  
+  pivot_longer(cols = starts_with("essay") ,
+               names_to = "QNum" ,
+               values_to = "shortA") %>% 
+  mutate(concat = paste(Person, QNum, sep="_"))
+
+data_long <- data_long[!is.na(data_long$shortA),] ### We'll assume MCAR
+```
+
+In addition, before performing the LDA, a key step in my analysis was tokenizing users' answers so that one word = one token. I removed punctuation, numbers, and symbols and made all letters lowercase, with the reasoning that this information would add little to the analysis and potentially cause issues if retained. I originally removed roughly 170 common stop words such as "the" and "am" for a similar reason. In hopes of achieving more meaningful results, though, I ultimately increased this list of stop words to include subject-specific words such as "love" and "like," which served only as a reminder that users' posts were in response to questions on a dating site. 
+
+I focused on a prompt asking users to describe themselves and a prompt asking users what they spend a lot of time thinking about. Other prompts, such as the one about favorite books and movies, seemed more relevant to research for marketing purposes or about pop culture.  
+
+```{r include=FALSE}
+MakeTokensMatrix <- function(QText, dataframe){
+  
+  data_LongSlim <- dataframe %>% filter(QNum %in% QText) ### One Q at a time!
+  
+  data_tokens <- corpus(data_LongSlim, 
+                        docid_field = "concat",
+                        text_field = "shortA") %>% 
+    tokens(.,
+           remove_punct = TRUE, 
+           remove_numbers = TRUE, 
+           remove_symbols = TRUE)  %>% 
+    tokens_tolower()
+  
+  data_tokens <- data_tokens %>%
+    tokens_remove(.,
+                  c(stopwords("english"),
+                    "think","like","going","life","lot","go","get","stuff","can",
+                    "something","can","also","know","one","really","love") 
+                  ) %>%
+    tokens_keep(pattern = "^[[:alpha:]]{2,}$", valuetype = "regex")
+  
+  DTM_prelim <- dfm(data_tokens)
+  
+  return(dfm_trim(DTM_prelim, 
+                  min_docfreq = 1,
+                  max_docfreq = 999999))
+    
+}
+
+DTM1 <- MakeTokensMatrix("essay0", ### This is the "self-summary" question
+                         dataframe=data_long) 
+DTM2 <- MakeTokensMatrix("essay6", ### "I spend a lot of time thinking about..."
+                         dataframe=data_long) 
+```
+
+The final bit of pre-processing was to bring back in users' sex/gender and correctly subset each matrix of tokens to ones submitted by women and ones submitted by men. Note that this dataset did not allow users to report as intersex, genderfluid, or any other category besides male and female.  
+
+```{r include=FALSE}
+unique(data$sex) ### Only two options
+Males <- data %>% 
+  filter(sex=="m") %>% 
+  select(Person)
+
+DTM1_Male <- MakeTokensMatrix("essay0", 
+                              dataframe=filter(data_long, 
+                                               Person %in% Males$Person))
+DTM1_Female <- MakeTokensMatrix("essay0", 
+                                dataframe=filter(data_long, 
+                                                 !Person %in% Males$Person))
+
+DTM2_Male <- MakeTokensMatrix("essay6", 
+                              dataframe=filter(data_long, 
+                                               Person %in% Males$Person))
+DTM2_Female <- MakeTokensMatrix("essay6", 
+                                dataframe=filter(data_long, 
+                                                 !Person %in% Males$Person))
+```
+
+## Latent Dirichlet Allocation
+
+To address my research aim of understanding key topics in OkCupid users' profiles, I chose to do a Latent Dirichlet Allocation, which is a probabilistic model commonly used to identify potential topics in sets of text documents and is an unsupervised method (i.e., the "true" topics are not known or labelled for us). I also considered k-modes clustering in order to divide users into otherwise unobserved groups, but I eventually felt this would be less useful to someone interested in the "what" of dating site behavior as opposed to the "who." LDA can be run separately for different groups however defined (by gender or age or by clusters/segmentation from another source, as long as correct linking to users is possible), so I considered it an important first step to even establishing whether key topics could be found for known groups for this sort of data. Finally, another benefit of LDA is that we can adjust the number of topics according to metrics like divergence and perplexity, as I have done in this paper, or to align with budgetary and logistical constraints if needed in practice.
+
+I iterated over different numbers of topics from 2 to 10, with the thinking that any more would be too specific and numerous to be useful. As shown below, the optimal number of topics (based on the "elbow" of plots for divergence, which we'd like to maximize within reason, and perplexity, which we'd like to minimize within reason) seemed to be roughly 5 for the first question I investigated and 6 for the second question. Note that, for purposes of comparison, I assumed the optimal number of topics was the same across groups of users, but a more granular analysis could look at whether, say, women have a higher number of meaningful topics in their subset of the data than do men. 
+
+```{r include=FALSE}
+k_values <- seq(from = 2, to = 10, by = 1) ### We'll try 2:10 for k
+
+divergence_scores <- numeric(length(k_values)) ### Blank until filled
+perplexity_scores <- numeric(length(k_values)) ### Blank until filled
+```
+
+```{r include=FALSE}
+DTM <- DTM1
+
+for (i in seq_along(k_values)) {
+  k <- k_values[i]
+  cat("Testing k =", k, "...\n") ### Lets us know which iteration we're on 
+  
+  lda_model <- textmodel_lda(DTM, k = k) ### This is the key part!
+  
+  divergence_scores[i] <- divergence(lda_model) ### Just extraction
+  perplexity_scores[i] <- perplexity(lda_model) ### Just extraction
+}
+
+plot_data <- data.frame(k = k_values, 
+                        divergence = divergence_scores, 
+                        perplexity = perplexity_scores) %>% 
+  pivot_longer(., cols = c(divergence, perplexity), 
+                          names_to = "Metric", values_to = "Value")
+```
+
+```{r echo=FALSE}
+ggplot(plot_data, aes(x = k, y = Value, color = Metric)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  facet_wrap(~ Metric, scales = "free_y", ncol = 1) + ### So we can see both
+  scale_x_continuous(breaks = unique(plot_data$k)) + 
+  scale_color_manual(values = c("divergence" = "darkorange", 
+                                "perplexity" = "blue")) +
+  labs(x = "Number of Topics (k)", y = "Metric") +
+  theme_minimal() +
+  theme(legend.position = "none", 
+        strip.text = element_text(face = "bold", size = 11)) 
+```
+
+```{r include=FALSE}
+DTM <- DTM2
+
+for (i in seq_along(k_values)) {
+  k <- k_values[i]
+  cat("Testing k =", k, "...\n") ### Lets us know which iteration we're on 
+  
+  lda_model <- textmodel_lda(DTM, k = k) ### This is the key part!
+  
+  divergence_scores[i] <- divergence(lda_model) ### Just extraction
+  perplexity_scores[i] <- perplexity(lda_model) ### Just extraction
+}
+
+plot_data <- data.frame(k = k_values, 
+                        divergence = divergence_scores, 
+                        perplexity = perplexity_scores) %>% 
+  pivot_longer(., cols = c(divergence, perplexity), 
+                          names_to = "Metric", values_to = "Value")
+```
+
+```{r echo=FALSE}
+ggplot(plot_data, aes(x = k, y = Value, color = Metric)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  facet_wrap(~ Metric, scales = "free_y", ncol = 1) + ### So we can see both
+  scale_x_continuous(breaks = unique(plot_data$k)) + 
+  scale_color_manual(values = c("divergence" = "darkorange", 
+                                "perplexity" = "blue")) +
+  labs(x = "Number of Topics (k)", y = "Metric") +
+  theme_minimal() +
+  theme(legend.position = "none", 
+        strip.text = element_text(face = "bold", size = 11)) 
+```
+
+
+
+
+
+<!-- ### Topics by Document  -->
+
+<!-- ```{r} -->
+<!-- chosen_k <- 5 -->
+<!-- final_model <- textmodel_lda(DTM, k = chosen_k) -->
+
+<!-- gamma_matrix <- as.data.frame(final_model$theta) -->
+<!-- head(gamma_matrix, 10)  -->
+<!-- ``` -->
+
+<!-- ### Comments by Topic -->
+
+<!-- ```{r} -->
+<!-- assignments <- data.frame(document = rownames(gamma_matrix), -->
+<!--                           primary_topic = topics(final_model)) %>% -->
+<!--   left_join(., -->
+<!--             data_long, -->
+<!--             by=join_by(document == concat)) -->
+<!-- table(assignments$primary_topic) -->
+
+<!-- print_best_comments <- function(TopicNum) { -->
+<!--   gamma_matrix %>%  -->
+<!--     arrange(desc(get(TopicNum))) %>%  -->
+<!--     head(n=1) %>%  -->
+<!--     rownames_to_column() %>%  -->
+<!--     left_join(.,  -->
+<!--               data_long,  -->
+<!--               by=c("rowname"="concat")) %>%  -->
+<!--     select(rowname, shortA, length) -->
+<!-- } -->
+
+<!-- print_best_comments("topic2") ### Repeat as needed  -->
+
+<!-- data_long$length <- nchar(data_long$shortA) -->
+<!-- mean(data_long$length) -->
+<!-- max(data_long$length) -->
+
+<!-- data_long %>% filter(length>280) %>% nrow() -->
+<!-- nrow(data_long) -->
+<!-- ``` -->
+
+<!-- ### Words by Topic -->
+
+<!-- ```{r} -->
+<!-- # Extract word probabilities  -->
+<!-- beta_matrix <- as.data.frame(t(final_model$phi)) -->
+<!-- beta_matrix$word <- rownames(beta_matrix) -->
+
+<!-- # Reshape and extract the top 10 words for each topic -->
+<!-- top_words <- beta_matrix %>% -->
+<!--   pivot_longer(cols = starts_with("topic"),  -->
+<!--                names_to = "topic",  -->
+<!--                values_to = "beta") %>% -->
+<!--   group_by(topic) %>% -->
+<!--   slice_max(beta, n = 10, with_ties = FALSE) %>% -->
+<!--   ungroup()   -->
+
+<!-- # Visualize the top 10 words for [?] topics  -->
+<!-- top_words %>% -->
+<!--   ggplot(aes(x = beta, y = reorder_within(word, beta, topic), fill = topic)) + -->
+<!--   geom_col(show.legend = FALSE) + -->
+<!--   scale_y_reordered() + -->
+<!--   facet_wrap(~ topic, scales = "free_y") + -->
+<!--   labs(title = "Top Words by Topic", -->
+<!--        x = "Word Probability (Beta)", -->
+<!--        y = NULL) + -->
+<!--   theme_minimal() + -->
+<!--   theme(plot.background = element_rect(fill = "#FDF1F8"), -->
+<!--         text = element_text(family="Gill Sans MT")) + -->
+<!--   scale_fill_manual(values=c("#95CAEA", -->
+<!--                              "#EE81BD", -->
+<!--                              "#B8AAED", -->
+<!--                              "#91ACF1", -->
+<!--                              "#E691AB")) -->
+
+<!-- ``` -->
+
+
+
+
+
+
+
+<!-- STANDARDIZE DATA FOR CLUSTERS -->
+
+
+
+
